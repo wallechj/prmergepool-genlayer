@@ -18,6 +18,7 @@
 
 ## Live Deployment (GenLayer StudioNet · Chain ID 61999)
 
+- **Live Web App (Vercel)**: https://prmergepool-genlayer.vercel.app/
 - **GitHubMergeOracle**: `0xD7D04579E1654Bb0060eAc4Dad96a83394EaE1A0` ([Explorer](https://explorer-studio.genlayer.com/address/0xD7D04579E1654Bb0060eAc4Dad96a83394EaE1A0))
 - **PRBountyPool**: `0x52eC5fddC9aB8e9e758Ce7e770CB5A20fa00f67a` ([Explorer](https://explorer-studio.genlayer.com/address/0x52eC5fddC9aB8e9e758Ce7e770CB5A20fa00f67a))
 
