@@ -1,18 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  GitPullRequest,
-  ShieldCheck,
   Wallet,
   RefreshCw,
   ExternalLink,
   CheckCircle2,
   AlertTriangle,
-  Sparkles,
-  Coins,
   ArrowUpRight,
-  Clock,
 } from "lucide-react";
 import {
   connectInjectedWallet,
@@ -86,6 +81,39 @@ interface PrPreview {
   error?: string;
 }
 
+type WorkbenchTab = "fund" | "verify";
+type LedgerTab = "bounties" | "proofs";
+
+function formatStatusLabel(status: string): string {
+  switch (status) {
+    case "PAID_OUT":
+      return "Paid out";
+    case "OPEN":
+      return "Open";
+    case "RECLAIMED":
+      return "Reclaimed";
+    case "MERGED_VERIFIED":
+      return "Merged verified";
+    case "PENDING":
+      return "Pending check";
+    default:
+      return status.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+  }
+}
+
+function statusCellClasses(status: string): string {
+  if (status === "PAID_OUT" || status === "MERGED_VERIFIED") {
+    return "bg-[var(--accent-soft)] text-[var(--accent)]";
+  }
+  if (status === "OPEN") {
+    return "bg-[var(--status-open-bg)] text-[var(--status-open-fg)]";
+  }
+  if (status === "PENDING") {
+    return "bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]";
+  }
+  return "bg-[var(--status-err-bg)] text-[var(--status-err-fg)]";
+}
+
 export default function PRMergePoolPage() {
   const [roles, setRoles] = useState<RoleSigner[]>([]);
   const [activeRoleIdx, setActiveRoleIdx] = useState(0);
@@ -97,10 +125,14 @@ export default function PRMergePoolPage() {
   const [invariant, setInvariant] = useState<AccountingInvariant | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>("fund");
+  const [ledgerTab, setLedgerTab] = useState<LedgerTab>("bounties");
+
   // Live GitHub PR inspector state
   const [previewRepo, setPreviewRepo] = useState("genlayerlabs/genlayer-project-boilerplate");
   const [previewPr, setPreviewPr] = useState("115");
   const [prPreview, setPrPreview] = useState<PrPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   // Create Bounty form
   const [newRepo, setNewRepo] = useState("genlayerlabs/genlayer-project-boilerplate");
@@ -122,9 +154,9 @@ export default function PRMergePoolPage() {
   const [txState, setTxState] = useState<TxLifecycleState>({ stage: "idle", action: "", message: "" });
 
   useEffect(() => {
-    const sponsorRole = createTempRole("sponsor", "Sponsor (Temp)", "prmergepool");
-    const devRole = createTempRole("dev", "Contributor (Temp)", "prmergepool");
-    const coRole = createTempRole("coauthor", "Reviewer (Temp)", "prmergepool");
+    const sponsorRole = createTempRole("sponsor", "Sponsor", "prmergepool");
+    const devRole = createTempRole("dev", "Contributor", "prmergepool");
+    const coRole = createTempRole("coauthor", "Reviewer", "prmergepool");
     setRoles([sponsorRole, devRole, coRole]);
     setNewCoAddr(coRole.address);
   }, []);
@@ -159,12 +191,17 @@ export default function PRMergePoolPage() {
   }, [activeSigner]);
 
   const fetchPreview = useCallback(async () => {
+    setPreviewLoading(true);
     try {
-      const r = await fetch(`/api/pr-preview?repo=${encodeURIComponent(previewRepo)}&pr=${encodeURIComponent(previewPr)}`);
+      const r = await fetch(
+        `/api/pr-preview?repo=${encodeURIComponent(previewRepo)}&pr=${encodeURIComponent(previewPr)}`
+      );
       const j = await r.json();
       setPrPreview(j);
     } catch {
       setPrPreview(null);
+    } finally {
+      setPreviewLoading(false);
     }
   }, [previewRepo, previewPr]);
 
@@ -185,7 +222,7 @@ export default function PRMergePoolPage() {
       });
       setActiveRoleIdx(0);
     } catch (err) {
-      setTxState({ stage: "error", action: "Connect Wallet", message: formatError(err) });
+      setTxState({ stage: "error", action: "Connect wallet", message: formatError(err) });
     }
   };
 
@@ -195,7 +232,7 @@ export default function PRMergePoolPage() {
       setTxState({ stage: "preparing", action: "Faucet", message: "Requesting 25 Test GEN on StudioNet..." });
       const bal = await fundStudioAccount(activeSigner.address, 25);
       setBalanceWei(bal);
-      setTxState({ stage: "finalized", action: "Faucet", message: `Funded! Balance: ${formatGen(bal)}` });
+      setTxState({ stage: "finalized", action: "Faucet", message: `Funded signer balance to ${formatGen(bal)}` });
     } catch (err) {
       setTxState({ stage: "error", action: "Faucet", message: formatError(err) });
     }
@@ -226,83 +263,223 @@ export default function PRMergePoolPage() {
     }
   };
 
+  const splitPreview = useMemo(() => {
+    const reward = Number.parseFloat(newRewardGen);
+    const bps = Math.max(0, Math.min(5000, Number.parseInt(newCoBps || "0", 10) || 0));
+    const safeReward = Number.isFinite(reward) && reward > 0 ? reward : 0;
+    const reviewerPct = bps / 100;
+    const contributorPct = 100 - reviewerPct;
+    return {
+      reviewerPct,
+      contributorPct,
+      contributorGen: (safeReward * contributorPct) / 100,
+      reviewerGen: (safeReward * reviewerPct) / 100,
+    };
+  }, [newRewardGen, newCoBps]);
+
+  const pendingVerification = verifications.find((v) => v.status === "PENDING");
+  const hasWithdrawable = BigInt(withdrawableWei || "0") > 0n;
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Header */}
-      <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <img src="/logo.svg" alt="PRMergePool" className="w-10 h-10 rounded-xl shadow-lg shadow-emerald-950/60" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight text-white">PRMergePool</h1>
-                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  GenLayer StudioNet
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                GitHub PR Merge-Verified Bounty & Co-Author Split Hub · strict_eq Oracle Consensus
-              </p>
-            </div>
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Single-line sticky navigation bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <img src="/logo.svg" alt="PRMergePool logo" className="h-8 w-8 shrink-0" />
+            <a
+              href="#top"
+              className="text-[20px] font-bold tracking-[-0.03em] text-[var(--text-primary)] whitespace-nowrap"
+            >
+              PRMergePool
+            </a>
+            <nav aria-label="Primary sections" className="hidden md:flex items-center gap-5 pl-4 text-[13px] font-medium text-[var(--text-muted)]">
+              <a href="#inspector" className="ui-transition hover:text-[var(--text-primary)]">
+                PR inspector
+              </a>
+              <a href="#workbench" className="ui-transition hover:text-[var(--text-primary)]">
+                Workbench
+              </a>
+              <a href="#ledger" className="ui-transition hover:text-[var(--text-primary)]">
+                On-chain ledger
+              </a>
+            </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {roles.map((r, i) => (
-              <button
-                key={r.id}
-                onClick={() => setActiveRoleIdx(i)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition border ${
-                  i === activeRoleIdx
-                    ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-200"
-                    : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Connected segmented control for signer roles */}
+            <div
+              role="tablist"
+              aria-label="Active signer role"
+              className="hidden sm:inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
+            >
+              {roles.map((r, i) => (
+                <button
+                  key={r.id}
+                  role="tab"
+                  aria-selected={i === activeRoleIdx}
+                  onClick={() => setActiveRoleIdx(i)}
+                  className={`ui-transition rounded-md px-2.5 py-1 text-[13px] font-medium cursor-pointer ${
+                    i === activeRoleIdx
+                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+
             <button
               onClick={handleConnectWallet}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 flex items-center gap-1.5"
+              className="ui-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
             >
-              <Wallet className="w-3.5 h-3.5 text-emerald-400" /> MetaMask
+              <Wallet className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span className="hidden sm:inline">MetaMask</span>
             </button>
+
             <button
               onClick={handleFaucet}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1"
+              className="ui-transition rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" /> +25 GEN
+              +25 GEN
             </button>
+
             <button
               onClick={refreshChain}
-              className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-600 text-slate-300"
-              title="Refresh on-chain state"
+              aria-label="Refresh on-chain state"
+              className="ui-transition rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Status / TX Banner */}
+      <main id="top" className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10 space-y-10">
+        {/* Compact mobile signer selector */}
+        <div className="sm:hidden">
+          <label className="block text-[13px] font-medium text-[var(--text-muted)] mb-1.5">
+            Active signer role
+          </label>
+          <select
+            value={activeRoleIdx}
+            onChange={(e) => setActiveRoleIdx(Number(e.target.value))}
+            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-[15px] text-[var(--text-primary)]"
+          >
+            {roles.map((r, i) => (
+              <option key={r.id} value={i}>
+                {r.label} ({r.address.slice(0, 8)}...)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Direct operational masthead */}
+        <section className="space-y-6 border-b border-[var(--border-hairline)] pb-8">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl space-y-2.5">
+              <h1 className="text-[clamp(2rem,3.6vw,3rem)] font-bold leading-[1.04] tracking-[-0.035em] text-[var(--text-primary)]">
+                Settle GitHub pull requests on merge
+              </h1>
+              <p className="text-[15px] text-[var(--text-muted)] max-w-[60ch]">
+                Lock native GEN for open-source repositories, bind payout wallets against front-running, and release co-author splits automatically once validators verify the merge commit.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-[var(--text-muted)]">
+              <a
+                href={`${EXPLORER}/address/${ORACLE_ADDRESS}`}
+                target="_blank"
+                rel="noreferrer"
+                className="ui-transition inline-flex items-center gap-1 font-mono text-[var(--text-primary)] hover:text-[var(--accent)]"
+              >
+                Oracle {ORACLE_ADDRESS.slice(0, 8)}...{ORACLE_ADDRESS.slice(-4)}
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </a>
+              <a
+                href={`${EXPLORER}/address/${POOL_ADDRESS}`}
+                target="_blank"
+                rel="noreferrer"
+                className="ui-transition inline-flex items-center gap-1 font-mono text-[var(--text-primary)] hover:text-[var(--accent)]"
+              >
+                Pool {POOL_ADDRESS.slice(0, 8)}...{POOL_ADDRESS.slice(-4)}
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          </div>
+
+          {/* Live account & conservation strip separated cleanly by 1px rules */}
+          <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] border-y border-[var(--border-hairline)] bg-[var(--bg-surface)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+            <div className="p-4">
+              <div className="text-[13px] text-[var(--text-muted)]">Active signer</div>
+              <div className="mt-1 font-mono text-[13px] text-[var(--text-primary)] truncate">
+                {activeSigner ? activeSigner.address : "Initializing signer..."}
+              </div>
+              <div className="mt-1 text-[15px] font-semibold text-[var(--accent)]">
+                {formatGen(balanceWei)}
+              </div>
+            </div>
+
+            <div className="p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] text-[var(--text-muted)]">Pull-payment balance</div>
+                <div className="mt-1 text-[15px] font-semibold text-[var(--text-primary)]">
+                  {formatGen(withdrawableWei)}
+                </div>
+                <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">Ready to claim</div>
+              </div>
+              <button
+                onClick={() => runWrite(POOL_ADDRESS, "withdraw", [], "Withdraw GEN")}
+                disabled={!hasWithdrawable}
+                className="ui-transition shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+              >
+                Withdraw
+              </button>
+            </div>
+
+            <div className="p-4">
+              <div className="text-[13px] text-[var(--text-muted)]">Locked in open bounties</div>
+              <div className="mt-1 text-[15px] font-semibold text-[var(--text-primary)]">
+                {invariant ? formatGen(invariant.total_locked_wei) : "Loading..."}
+              </div>
+              <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+                {invariant ? `${invariant.bounty_count} total bounties` : "StudioNet chain 61999"}
+              </div>
+            </div>
+
+            <div className="p-4">
+              <div className="text-[13px] text-[var(--text-muted)]">Wei conservation invariant</div>
+              <div className="mt-1 text-[15px] font-semibold text-[var(--accent)]">
+                {invariant?.invariant_balanced ? "Balanced (0 dust)" : "Verifying ledger..."}
+              </div>
+              <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+                Deposited {invariant ? formatGen(invariant.total_deposited_wei) : "..."}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Live transaction feedback banner */}
         {txState.stage !== "idle" && (
           <div
-            className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-sm ${
+            role="status"
+            className={`flex flex-wrap items-center justify-between gap-3 border-l-4 px-4 py-3 text-[15px] ${
               txState.stage === "error"
-                ? "bg-rose-950/40 border-rose-500/40 text-rose-200"
+                ? "border-[var(--status-err-fg)] bg-[var(--status-err-bg)] text-[var(--status-err-fg)]"
                 : txState.stage === "finalized"
-                ? "bg-emerald-950/40 border-emerald-500/40 text-emerald-200"
-                : "bg-sky-950/40 border-sky-500/40 text-sky-200"
+                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[#045d40]"
+                : "border-[var(--status-open-fg)] bg-[var(--status-open-bg)] text-[var(--status-open-fg)]"
             }`}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               {txState.stage === "error" ? (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <AlertTriangle className="h-4 w-4 shrink-0" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
               )}
-              <span>
-                <strong className="mr-1.5">[{txState.action}]</strong>
+              <span className="break-words">
+                <strong className="font-semibold mr-1.5">{txState.action}:</strong>
                 {txState.message}
               </span>
             </div>
@@ -311,416 +488,731 @@ export default function PRMergePoolPage() {
                 href={`${EXPLORER}/tx/${txState.hash}`}
                 target="_blank"
                 rel="noreferrer"
-                className="text-xs underline flex items-center gap-1 hover:text-white"
+                className="inline-flex items-center gap-1 text-[13px] font-semibold underline underline-offset-2 shrink-0"
               >
-                View TX <ExternalLink className="w-3 h-3" />
+                Inspect transaction <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
           </div>
         )}
 
-        {/* Active Account & Accounting Invariant Bar */}
-        <section className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
-            <div className="text-xs text-slate-400">Active Signer</div>
-            <div className="mt-1 font-mono text-xs text-slate-200 truncate">
-              {activeSigner ? activeSigner.address : "Loading..."}
+        {/* Section 1: Live GitHub PR Merge Inspector + Custom Pipeline SVG */}
+        <section id="inspector" className="space-y-5">
+          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+            <div className="space-y-1">
+              <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                Inspect live GitHub merge state
+              </h2>
+              <p className="text-[15px] text-[var(--text-muted)]">
+                Preview the exact GitHub REST payload and anti-frontrun payout header before submitting an oracle check.
+              </p>
             </div>
-            <div className="mt-1.5 text-sm font-semibold text-emerald-300">{formatGen(balanceWei)}</div>
-          </div>
 
-          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between">
-            <div>
-              <div className="text-xs text-slate-400">Pull-Payment Withdrawable</div>
-              <div className="mt-1 text-lg font-bold text-white">{formatGen(withdrawableWei)}</div>
-            </div>
-            <button
-              onClick={() => runWrite(POOL_ADDRESS, "withdraw", [], "Withdraw GEN")}
-              disabled={BigInt(withdrawableWei || "0") === 0n}
-              className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                fetchPreview();
+              }}
+              className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0"
             >
-              Withdraw
-            </button>
-          </div>
-
-          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800">
-            <div className="text-xs text-slate-400">Pool Ledger Conservation</div>
-            <div className="mt-1 flex items-center gap-2">
-              <span className="text-lg font-bold text-white">
-                {invariant ? formatGen(invariant.total_locked_wei) : "—"}
-              </span>
-              <span className="text-xs text-slate-400">locked</span>
-            </div>
-            <div className="mt-1 text-xs text-emerald-400 flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              {invariant?.invariant_balanced ? "Wei Invariant Balanced" : "Checking..."} · {invariant?.bounty_count ?? 0} Bounties
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
-            <div className="text-xs text-slate-400">Live StudioNet Contracts</div>
-            <a
-              href={`${EXPLORER}/address/${ORACLE_ADDRESS}`}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between text-xs text-emerald-300 hover:underline font-mono"
-            >
-              <span>Oracle: {ORACLE_ADDRESS.slice(0, 10)}...</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
-            <a
-              href={`${EXPLORER}/address/${POOL_ADDRESS}`}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between text-xs text-sky-300 hover:underline font-mono"
-            >
-              <span>Pool: {POOL_ADDRESS.slice(0, 10)}...</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        </section>
-
-        {/* Live GitHub PR Telemetry Preview */}
-        <section className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <GitPullRequest className="w-5 h-5 text-emerald-400" />
-              <h2 className="text-base font-semibold text-white">Live GitHub PR Merge Inspector</h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
               <input
+                aria-label="Repository owner and name"
                 value={previewRepo}
                 onChange={(e) => setPreviewRepo(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 w-72"
-                placeholder="owner/repo"
+                className="w-full sm:w-64 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                placeholder="owner/repository"
               />
               <input
+                aria-label="Pull request number"
                 value={previewPr}
                 onChange={(e) => setPreviewPr(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 w-20"
+                className="w-20 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 placeholder="PR #"
               />
               <button
-                onClick={fetchPreview}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
+                type="submit"
+                className="ui-transition shrink-0 whitespace-nowrap rounded-lg bg-[var(--text-primary)] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#1e293b] cursor-pointer"
               >
-                Inspect PR
+                {previewLoading ? "Checking..." : "Inspect PR"}
+              </button>
+            </form>
+          </div>
+
+          {/* Bespoke SVG Verification Pipeline + Live Readout */}
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-5 py-4 overflow-x-auto">
+              <svg
+                viewBox="0 0 880 76"
+                className="w-full min-w-[640px] h-[72px]"
+                role="img"
+                aria-label="Pull request settlement verification pipeline"
+              >
+                <line x1="90" y1="30" x2="790" y2="30" stroke="#c8d1de" strokeWidth="2" />
+                <line
+                  x1="90"
+                  y1="30"
+                  x2={prPreview?.merged ? "790" : prPreview && !prPreview.error ? "323" : "90"}
+                  y2="30"
+                  stroke="#057a55"
+                  strokeWidth="2.5"
+                />
+
+                {[
+                  { x: 90, title: "GitHub REST fetch", active: Boolean(prPreview && !prPreview.error) },
+                  { x: 323, title: "Merge commit sealed", active: Boolean(prPreview?.merged) },
+                  {
+                    x: 556,
+                    title: prPreview?.declared_payout ? "Payout tag bound" : "Optional tag",
+                    active: Boolean(prPreview?.declared_payout || prPreview?.merged),
+                  },
+                  { x: 790, title: "Co-author GEN split", active: Boolean(prPreview?.merged) },
+                ].map((node) => (
+                  <g key={node.title} transform={`translate(${node.x}, 30)`}>
+                    <circle
+                      r="11"
+                      fill={node.active ? "#057a55" : "#ffffff"}
+                      stroke={node.active ? "#057a55" : "#9aa6b8"}
+                      strokeWidth="2"
+                    />
+                    {node.active && (
+                      <path
+                        d="M-4 0.5 L-1 3.5 L4.5 -3"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                    <text
+                      y="32"
+                      textAnchor="middle"
+                      fill={node.active ? "#0d1520" : "#5c6a7d"}
+                      fontSize="13"
+                      fontWeight={node.active ? "600" : "500"}
+                    >
+                      {node.title}
+                    </text>
+                  </g>
+                ))}
+              </svg>
+            </div>
+
+            {prPreview && !prPreview.error ? (
+              <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] md:grid-cols-4 md:divide-y-0 md:divide-x">
+                <div className="p-4 min-w-0">
+                  <div className="text-[13px] text-[var(--text-muted)]">Pull request</div>
+                  <a
+                    href={prPreview.html_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1 block truncate text-[15px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+                  >
+                    #{prPreview.number} {prPreview.title}
+                  </a>
+                  <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">Author @{prPreview.author}</div>
+                </div>
+
+                <div className="p-4">
+                  <div className="text-[13px] text-[var(--text-muted)]">GitHub merge status</div>
+                  <div
+                    className={`mt-1 text-[15px] font-semibold ${
+                      prPreview.merged ? "text-[var(--accent)]" : "text-[var(--status-warn-fg)]"
+                    }`}
+                  >
+                    {prPreview.merged ? "Merged on GitHub" : "Not merged yet"}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[13px] text-[var(--text-muted)] truncate">
+                    {prPreview.merge_commit_sha ? prPreview.merge_commit_sha.slice(0, 14) : "No merge SHA"}
+                  </div>
+                </div>
+
+                <div className="p-4 min-w-0">
+                  <div className="text-[13px] text-[var(--text-muted)]">Declared payout header</div>
+                  <div className="mt-1 font-mono text-[13px] text-[var(--text-primary)] truncate">
+                    {prPreview.declared_payout || "None in PR body"}
+                  </div>
+                  <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+                    {prPreview.declared_payout ? "Strict tag mode ready" : "Open claim mode ready"}
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center md:justify-end">
+                  <button
+                    onClick={() => {
+                      setVerRepo(prPreview.repo);
+                      setVerPrNum(String(prPreview.number));
+                      setVerRequireTag(Boolean(prPreview.declared_payout));
+                      setWorkbenchTab("verify");
+                    }}
+                    className="ui-transition rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-3.5 py-2 text-[13px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white cursor-pointer"
+                  >
+                    Load into oracle check
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 text-[15px] text-[var(--text-muted)]">
+                {prPreview?.error || "Enter a public GitHub repository and pull request number to inspect its merge state."}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Section 2: Segmented Operational Workbench */}
+        <section id="workbench" className="space-y-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-1">
+              <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                {workbenchTab === "fund" ? "Fund a repository bounty" : "Verify a merged pull request"}
+              </h2>
+              <p className="text-[15px] text-[var(--text-muted)]">
+                {workbenchTab === "fund"
+                  ? "Deposit native GEN into escrow with an optional reviewer split and expiry deadline."
+                  : "Register a GitHub pull request check, run validator strict_eq consensus, and claim the split payout."}
+              </p>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Workbench mode"
+              className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 self-start sm:self-auto"
+            >
+              <button
+                role="tab"
+                aria-selected={workbenchTab === "fund"}
+                onClick={() => setWorkbenchTab("fund")}
+                className={`ui-transition rounded-md px-3.5 py-1.5 text-[13px] font-medium cursor-pointer ${
+                  workbenchTab === "fund"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Fund bounty
+              </button>
+              <button
+                role="tab"
+                aria-selected={workbenchTab === "verify"}
+                onClick={() => setWorkbenchTab("verify")}
+                className={`ui-transition rounded-md px-3.5 py-1.5 text-[13px] font-medium cursor-pointer ${
+                  workbenchTab === "verify"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Verify &amp; claim
               </button>
             </div>
           </div>
 
-          {prPreview && !prPreview.error && (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs bg-slate-950/70 p-4 rounded-xl border border-slate-800">
-              <div>
-                <div className="text-slate-400">Pull Request</div>
-                <a
-                  href={prPreview.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-1 font-semibold text-emerald-300 hover:underline block truncate"
-                >
-                  #{prPreview.number} · {prPreview.title}
-                </a>
-                <div className="text-slate-400 mt-0.5">by @{prPreview.author}</div>
-              </div>
-              <div>
-                <div className="text-slate-400">Merge Consensus State</div>
-                <div className={`mt-1 font-semibold ${prPreview.merged ? "text-emerald-400" : "text-amber-400"}`}>
-                  {prPreview.merged ? "MERGED ON GITHUB" : "NOT MERGED"}
+          {workbenchTab === "fund" ? (
+            <div className="grid grid-cols-1 border border-[var(--border-hairline)] bg-[var(--bg-surface)] lg:grid-cols-12">
+              <div className="p-6 lg:col-span-7 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5 sm:col-span-2">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Target repository (owner/name)
+                    </span>
+                    <input
+                      value={newRepo}
+                      onChange={(e) => setNewRepo(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Issue number (0 accepts any PR)
+                    </span>
+                    <input
+                      value={newIssue}
+                      onChange={(e) => setNewIssue(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Reward amount (GEN)
+                    </span>
+                    <input
+                      value={newRewardGen}
+                      onChange={(e) => setNewRewardGen(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Expiry window (days)
+                    </span>
+                    <input
+                      value={newDays}
+                      onChange={(e) => setNewDays(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Reviewer split (basis points, max 5000)
+                    </span>
+                    <input
+                      value={newCoBps}
+                      onChange={(e) => setNewCoBps(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 sm:col-span-2">
+                    <span className="block text-[13px] font-medium text-[var(--text-muted)]">
+                      Reviewer payout wallet
+                    </span>
+                    <input
+                      value={newCoAddr}
+                      onChange={(e) => setNewCoAddr(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
                 </div>
-                <div className="font-mono text-[11px] text-slate-400 mt-0.5 truncate">
-                  SHA: {prPreview.merge_commit_sha?.slice(0, 14) || "—"}
-                </div>
+
+                <label className="flex items-center gap-2.5 text-[15px] text-[var(--text-primary)] pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newRequireTag}
+                    onChange={(e) => setNewRequireTag(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <span>
+                    Require <code className="font-mono text-[13px] text-[var(--accent)]">GenLayer-Payout: 0x...</code> in PR description
+                  </span>
+                </label>
               </div>
-              <div>
-                <div className="text-slate-400">Anti-Frontrun Payout Tag</div>
-                <div className="mt-1 font-mono text-slate-200 truncate">
-                  {prPreview.declared_payout || "No GenLayer-Payout: 0x... tag"}
+
+              {/* Right rail: Live split preview + single primary CTA */}
+              <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 p-6 lg:col-span-5 lg:border-t-0 lg:border-l flex flex-col justify-between gap-6">
+                <div className="space-y-4">
+                  <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                    Settlement split preview
+                  </h3>
+                  <div className="h-3 w-full overflow-hidden rounded-full bg-[var(--border-hairline)] flex">
+                    <div
+                      className="bar-transition h-full bg-[var(--accent)]"
+                      style={{ width: `${splitPreview.contributorPct}%` }}
+                    />
+                    <div
+                      className="bar-transition h-full bg-[var(--text-primary)]"
+                      style={{ width: `${splitPreview.reviewerPct}%` }}
+                    />
+                  </div>
+                  <dl className="space-y-2.5 text-[15px]">
+                    <div className="flex items-center justify-between">
+                      <dt className="text-[var(--text-muted)]">PR author ({splitPreview.contributorPct.toFixed(0)}%)</dt>
+                      <dd className="font-semibold text-[var(--text-primary)]">
+                        {splitPreview.contributorGen.toFixed(4)} GEN
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <dt className="text-[var(--text-muted)]">Co-author / reviewer ({splitPreview.reviewerPct.toFixed(0)}%)</dt>
+                      <dd className="font-semibold text-[var(--text-primary)]">
+                        {splitPreview.reviewerGen.toFixed(4)} GEN
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5">
+                      <dt className="text-[var(--text-muted)]">Front-run protection</dt>
+                      <dd className="font-medium text-[var(--text-primary)]">
+                        {newRequireTag ? "PR header bound" : "Open claim"}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p className="text-[13px] text-[var(--text-muted)]">
+                    Funds stay locked in PRBountyPool until a matching merged PR passes validator consensus, or until the sponsor reclaims after expiry using trusted chain time.
+                  </p>
                 </div>
-              </div>
-              <div className="flex items-center justify-end">
+
                 <button
                   onClick={() => {
-                    setVerRepo(prPreview.repo);
-                    setVerPrNum(String(prPreview.number));
-                    setVerRequireTag(Boolean(prPreview.declared_payout));
+                    const deadline = Math.floor(Date.now() / 1000) + Math.max(1, Number(newDays || 7)) * 86400;
+                    const coBps = Number(newCoBps || 0);
+                    runWrite(
+                      POOL_ADDRESS,
+                      "create_bounty",
+                      [newRepo, Number(newIssue || 0), deadline, newRequireTag, coBps, coBps > 0 ? newCoAddr : ""],
+                      "Create PR bounty",
+                      parseGenToWei(newRewardGen)
+                    );
                   }}
-                  className="px-3 py-2 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 font-medium"
+                  className="ui-transition w-full rounded-lg bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-white hover:bg-[var(--accent-hover)] cursor-pointer"
                 >
-                  Load into Oracle Form
+                  Lock {newRewardGen} GEN into escrow
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 border border-[var(--border-hairline)] bg-[var(--bg-surface)] lg:grid-cols-12">
+              {/* Oracle registration & verification */}
+              <div className="p-6 lg:col-span-7 space-y-5">
+                <div className="space-y-4">
+                  <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                    Oracle proof parameters
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <label className="space-y-1.5 sm:col-span-3">
+                      <span className="block text-[13px] font-medium text-[var(--text-muted)]">GitHub repository</span>
+                      <input
+                        value={verRepo}
+                        onChange={(e) => setVerRepo(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="block text-[13px] font-medium text-[var(--text-muted)]">Pull request #</span>
+                      <input
+                        value={verPrNum}
+                        onChange={(e) => setVerPrNum(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="block text-[13px] font-medium text-[var(--text-muted)]">Expected issue #</span>
+                      <input
+                        value={verIssueNum}
+                        onChange={(e) => setVerIssueNum(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-end pb-2.5 gap-2 text-[15px] text-[var(--text-primary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={verRequireTag}
+                        onChange={(e) => setVerRequireTag(e.target.checked)}
+                        className="h-4 w-4 accent-[var(--accent)]"
+                      />
+                      <span>Require tag</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--border-hairline)]">
+                  <button
+                    onClick={() =>
+                      activeSigner &&
+                      runWrite(
+                        ORACLE_ADDRESS,
+                        "register_pr_verification",
+                        [verRepo, Number(verPrNum), Number(verIssueNum || 0), activeSigner.address, verRequireTag],
+                        "Register PR verification"
+                      )
+                    }
+                    className="ui-transition rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2 text-[13px] font-semibold text-[var(--text-primary)] hover:border-[var(--text-primary)] cursor-pointer"
+                  >
+                    1. Register oracle check
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = pendingVerification?.verification_id || claimVerId;
+                      runWrite(ORACLE_ADDRESS, "verify_pr_merge", [target], `Verify ${target} on GitHub`);
+                    }}
+                    className="ui-transition rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-4 py-2 text-[13px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white cursor-pointer"
+                  >
+                    2. Run strict_eq check ({pendingVerification?.verification_id || claimVerId})
+                  </button>
+                </div>
+              </div>
+
+              {/* Claim verified bounty rail */}
+              <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 p-6 lg:col-span-5 lg:border-t-0 lg:border-l flex flex-col justify-between gap-5">
+                <div className="space-y-4">
+                  <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                    Claim settled bounty
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1.5">
+                      <span className="block text-[13px] font-medium text-[var(--text-muted)]">Bounty ID</span>
+                      <input
+                        value={claimBountyId}
+                        onChange={(e) => setClaimBountyId(e.target.value)}
+                        placeholder="PRB-0002"
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-1.5">
+                      <span className="block text-[13px] font-medium text-[var(--text-muted)]">Verification ID</span>
+                      <input
+                        value={claimVerId}
+                        onChange={(e) => setClaimVerId(e.target.value)}
+                        placeholder="PRV-0001"
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[15px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[13px] text-[var(--text-muted)]">
+                    Each merged PR can only settle one bounty. Payouts credit both contributor and reviewer balances for pull-payment withdrawal.
+                  </p>
+                </div>
+
+                <button
+                  onClick={() =>
+                    runWrite(POOL_ADDRESS, "claim_bounty", [claimBountyId, claimVerId], `Claim ${claimBountyId}`)
+                  }
+                  className="ui-transition w-full rounded-lg bg-[var(--accent)] px-4 py-2.5 text-[15px] font-semibold text-white hover:bg-[var(--accent-hover)] cursor-pointer"
+                >
+                  Claim {claimBountyId} split payout
                 </button>
               </div>
             </div>
           )}
         </section>
 
-        {/* Action Grid: 1) Create Bounty, 2) Verify PR & Claim */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Create Bounty */}
-          <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-            <div className="flex items-center gap-2">
-              <Coins className="w-5 h-5 text-emerald-400" />
-              <h2 className="text-base font-semibold text-white">1. Fund a GitHub PR Bounty</h2>
+        {/* Section 3: Tabular On-Chain Ledgers (no nested card cages) */}
+        <section id="ledger" className="space-y-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-1">
+              <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                On-chain bounty and oracle ledger
+              </h2>
+              <p className="text-[15px] text-[var(--text-muted)]">
+                Live state read directly from GenLayer StudioNet contracts.
+              </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-slate-400">Target Repository (owner/name)</span>
-                <input
-                  value={newRepo}
-                  onChange={(e) => setNewRepo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">Issue # (0 = any merged PR)</span>
-                <input
-                  value={newIssue}
-                  onChange={(e) => setNewIssue(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">Reward (Native GEN)</span>
-                <input
-                  value={newRewardGen}
-                  onChange={(e) => setNewRewardGen(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">Deadline (Days from now)</span>
-                <input
-                  value={newDays}
-                  onChange={(e) => setNewDays(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">Co-Author / Reviewer Split (bps)</span>
-                <input
-                  value={newCoBps}
-                  onChange={(e) => setNewCoBps(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-slate-400">Co-Author Payout Wallet (when bps &gt; 0)</span>
-                <input
-                  value={newCoAddr}
-                  onChange={(e) => setNewCoAddr(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="sm:col-span-2 flex items-center gap-2 text-slate-300 pt-1">
-                <input
-                  type="checkbox"
-                  checked={newRequireTag}
-                  onChange={(e) => setNewRequireTag(e.target.checked)}
-                  className="rounded border-slate-700"
-                />
-                Require anti-frontrun <code className="text-emerald-300">GenLayer-Payout: 0x...</code> tag in PR body
-              </label>
-            </div>
-            <button
-              onClick={() => {
-                const deadline = Math.floor(Date.now() / 1000) + Math.max(1, Number(newDays || 7)) * 86400;
-                const coBps = Number(newCoBps || 0);
-                runWrite(
-                  POOL_ADDRESS,
-                  "create_bounty",
-                  [newRepo, Number(newIssue || 0), deadline, newRequireTag, coBps, coBps > 0 ? newCoAddr : ""],
-                  "Create PR Bounty",
-                  parseGenToWei(newRewardGen)
-                );
-              }}
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm text-white transition"
+
+            <div
+              role="tablist"
+              aria-label="Ledger view"
+              className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 self-start sm:self-auto"
             >
-              Lock {newRewardGen} GEN into PRBountyPool
-            </button>
-          </div>
-
-          {/* Verify PR & Claim */}
-          <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-sky-400" />
-              <h2 className="text-base font-semibold text-white">2. Verify Merged PR & Claim Split Payout</h2>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <label className="space-y-1 sm:col-span-3">
-                <span className="text-slate-400">GitHub Repo</span>
-                <input
-                  value={verRepo}
-                  onChange={(e) => setVerRepo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">PR Number</span>
-                <input
-                  value={verPrNum}
-                  onChange={(e) => setVerPrNum(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-400">Issue # (0=any)</span>
-                <input
-                  value={verIssueNum}
-                  onChange={(e) => setVerIssueNum(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-                />
-              </label>
-              <label className="flex items-end pb-2 gap-2 text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={verRequireTag}
-                  onChange={(e) => setVerRequireTag(e.target.checked)}
-                />
-                Require Tag
-              </label>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
-                onClick={() =>
-                  activeSigner &&
-                  runWrite(
-                    ORACLE_ADDRESS,
-                    "register_pr_verification",
-                    [verRepo, Number(verPrNum), Number(verIssueNum || 0), activeSigner.address, verRequireTag],
-                    "Register PR Verification"
-                  )
-                }
-                className="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 font-semibold text-xs text-white"
+                role="tab"
+                aria-selected={ledgerTab === "bounties"}
+                onClick={() => setLedgerTab("bounties")}
+                className={`ui-transition rounded-md px-3.5 py-1.5 text-[13px] font-medium cursor-pointer ${
+                  ledgerTab === "bounties"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
               >
-                Step A: Register Oracle Check
+                Bounties ({bounties.length})
               </button>
               <button
-                onClick={() => {
-                  const latestPending = verifications.find((v) => v.status === "PENDING");
-                  const target = latestPending?.verification_id || claimVerId;
-                  runWrite(ORACLE_ADDRESS, "verify_pr_merge", [target], `Verify ${target} on GitHub`);
-                }}
-                className="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold text-xs text-white"
+                role="tab"
+                aria-selected={ledgerTab === "proofs"}
+                onClick={() => setLedgerTab("proofs")}
+                className={`ui-transition rounded-md px-3.5 py-1.5 text-[13px] font-medium cursor-pointer ${
+                  ledgerTab === "proofs"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
               >
-                Step B: Run strict_eq Verification
-              </button>
-            </div>
-
-            <div className="pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <input
-                value={claimBountyId}
-                onChange={(e) => setClaimBountyId(e.target.value)}
-                placeholder="PRB-0002"
-                className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-              />
-              <input
-                value={claimVerId}
-                onChange={(e) => setClaimVerId(e.target.value)}
-                placeholder="PRV-0001"
-                className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono text-slate-100"
-              />
-              <button
-                onClick={() =>
-                  runWrite(POOL_ADDRESS, "claim_bounty", [claimBountyId, claimVerId], `Claim ${claimBountyId}`)
-                }
-                className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-white"
-              >
-                Step C: Claim Bounty
+                Oracle proofs ({verifications.length})
               </button>
             </div>
           </div>
-        </section>
 
-        {/* On-Chain Bounties & Verifications Tables */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-semibold text-white">On-Chain Bounties ({bounties.length})</h3>
-            <div className="space-y-3">
-              {bounties.map((b) => (
-                <div key={b.bounty_id} className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-white">{b.bounty_id} · {b.repo}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        b.status === "PAID_OUT"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : b.status === "OPEN"
-                          ? "bg-sky-500/20 text-sky-300"
-                          : "bg-slate-700 text-slate-300"
-                      }`}
-                    >
-                      {b.status}
-                    </span>
-                  </div>
-                  <div className="text-slate-400 flex flex-wrap gap-3">
-                    <span>Reward: <strong className="text-slate-200">{formatGen(b.reward_wei)}</strong></span>
-                    <span>Split: <strong className="text-slate-200">{(10000 - b.coauthor_bps) / 100}% / {b.coauthor_bps / 100}%</strong></span>
-                    <span>Tag Guard: <strong className="text-slate-200">{b.require_payout_tag ? "Strict" : "Open"}</strong></span>
-                  </div>
-                  {b.merge_commit_sha && (
-                    <div className="font-mono text-[11px] text-emerald-400 truncate">
-                      Merged PR #{b.pr_number} · SHA {b.merge_commit_sha.slice(0, 14)} · Split {formatGen(b.winner_payout_wei)} / {formatGen(b.coauthor_payout_wei)}
-                    </div>
+          <div className="overflow-x-auto border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+            {ledgerTab === "bounties" ? (
+              <table className="w-full min-w-[740px] border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 text-[13px] font-medium text-[var(--text-muted)]">
+                    <th className="px-4 py-3">Bounty</th>
+                    <th className="px-4 py-3">Repository</th>
+                    <th className="px-4 py-3">Reward &amp; split</th>
+                    <th className="px-4 py-3">Deadline (UTC)</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)] text-[15px]">
+                  {bounties.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                        {loading ? "Loading StudioNet bounties..." : "No bounties recorded yet."}
+                      </td>
+                    </tr>
+                  ) : (
+                    bounties.map((b) => (
+                      <tr key={b.bounty_id} className="ui-transition hover:bg-[var(--bg-canvas)]">
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="font-mono text-[13px] font-semibold text-[var(--text-primary)]">
+                            {b.bounty_id}
+                          </div>
+                          <div className="text-[13px] text-[var(--text-muted)]">
+                            {b.require_payout_tag ? "Strict tag" : "Open claim"}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="font-mono text-[13px] text-[var(--text-primary)]">{b.repo}</div>
+                          {b.merge_commit_sha ? (
+                            <div className="mt-0.5 font-mono text-[13px] text-[var(--accent)]">
+                              PR #{b.pr_number} · {b.merge_commit_sha.slice(0, 10)}
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+                              {b.issue_number > 0 ? `Issue #${b.issue_number}` : "Any merged PR"}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="font-semibold text-[var(--text-primary)]">{formatGen(b.reward_wei)}</div>
+                          <div className="text-[13px] text-[var(--text-muted)]">
+                            {(10000 - b.coauthor_bps) / 100}% / {b.coauthor_bps / 100}% split
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 align-top font-mono text-[13px] text-[var(--text-muted)]">
+                          {new Date(b.deadline_epoch * 1000).toISOString().slice(0, 16).replace("T", " ")}
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <span
+                            className={`inline-block whitespace-nowrap rounded px-2 py-0.5 text-[13px] font-medium ${statusCellClasses(
+                              b.status
+                            )}`}
+                          >
+                            {formatStatusLabel(b.status)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 align-top text-right">
+                          {b.status === "OPEN" ? (
+                            <div className="inline-flex items-center gap-3 text-[13px] font-medium">
+                              <button
+                                onClick={() => {
+                                  setClaimBountyId(b.bounty_id);
+                                  setWorkbenchTab("verify");
+                                }}
+                                className="ui-transition text-[var(--accent)] hover:underline cursor-pointer"
+                              >
+                                Claim
+                              </button>
+                              <button
+                                onClick={() =>
+                                  runWrite(
+                                    POOL_ADDRESS,
+                                    "reclaim_expired_bounty",
+                                    [b.bounty_id],
+                                    `Reclaim ${b.bounty_id}`
+                                  )
+                                }
+                                className="ui-transition text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                Reclaim
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[13px] text-[var(--text-muted)]">
+                              {b.winner_payout_wei ? formatGen(b.winner_payout_wei) : "Settled"}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
                   )}
-                  <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> Deadline UTC {new Date(b.deadline_epoch * 1000).toISOString().slice(0, 16)}
-                    </span>
-                    {b.status === "OPEN" && (
-                      <button
-                        onClick={() => runWrite(POOL_ADDRESS, "reclaim_expired_bounty", [b.bounty_id], `Reclaim ${b.bounty_id}`)}
-                        className="text-amber-300 hover:underline"
-                      >
-                        Reclaim After Expiry
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-3">
-            <h3 className="text-sm font-semibold text-white">GitHubMergeOracle Proofs ({verifications.length})</h3>
-            <div className="space-y-3">
-              {verifications.map((v) => (
-                <div key={v.verification_id} className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-white">
-                      {v.verification_id} · {v.repo}#{v.pr_number}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        v.status === "MERGED_VERIFIED"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : v.status === "PENDING"
-                          ? "bg-amber-500/20 text-amber-300"
-                          : "bg-rose-500/20 text-rose-300"
-                      }`}
-                    >
-                      {v.status}
-                    </span>
-                  </div>
-                  <div className="text-slate-300 truncate">{v.title || v.reason || "Awaiting strict_eq verification"}</div>
-                  <div className="text-[11px] font-mono text-slate-400 flex flex-wrap gap-3">
-                    <span>Recipient: {v.expected_recipient.slice(0, 10)}...</span>
-                    {v.merge_commit_sha && <span>SHA: {v.merge_commit_sha.slice(0, 12)}</span>}
-                    {v.author_login && <span>@{v.author_login}</span>}
-                  </div>
-                  {v.status === "PENDING" && (
-                    <button
-                      onClick={() => runWrite(ORACLE_ADDRESS, "verify_pr_merge", [v.verification_id], `Verify ${v.verification_id}`)}
-                      className="mt-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium"
-                    >
-                      Verify Live on GitHub
-                    </button>
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full min-w-[740px] border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 text-[13px] font-medium text-[var(--text-muted)]">
+                    <th className="px-4 py-3">Proof ID</th>
+                    <th className="px-4 py-3">Pull request</th>
+                    <th className="px-4 py-3">Recipient &amp; commit</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)] text-[15px]">
+                  {verifications.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                        {loading ? "Loading oracle verifications..." : "No oracle checks submitted yet."}
+                      </td>
+                    </tr>
+                  ) : (
+                    verifications.map((v) => (
+                      <tr key={v.verification_id} className="ui-transition hover:bg-[var(--bg-canvas)]">
+                        <td className="px-4 py-3.5 align-top font-mono text-[13px] font-semibold text-[var(--text-primary)]">
+                          {v.verification_id}
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="font-mono text-[13px] text-[var(--text-primary)]">
+                            {v.repo}#{v.pr_number}
+                          </div>
+                          <div className="mt-0.5 text-[13px] text-[var(--text-muted)] max-w-xs truncate">
+                            {v.title || v.reason || "Awaiting strict_eq verification"}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 align-top font-mono text-[13px] text-[var(--text-muted)]">
+                          <div>{v.expected_recipient.slice(0, 10)}...{v.expected_recipient.slice(-4)}</div>
+                          {v.merge_commit_sha && (
+                            <div className="text-[var(--accent)]">SHA {v.merge_commit_sha.slice(0, 12)}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <span
+                            className={`inline-block rounded px-2 py-0.5 text-[13px] font-medium ${statusCellClasses(
+                              v.status
+                            )}`}
+                          >
+                            {formatStatusLabel(v.status)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 align-top text-right text-[13px] font-medium">
+                          {v.status === "PENDING" ? (
+                            <button
+                              onClick={() =>
+                                runWrite(
+                                  ORACLE_ADDRESS,
+                                  "verify_pr_merge",
+                                  [v.verification_id],
+                                  `Verify ${v.verification_id}`
+                                )
+                              }
+                              className="ui-transition text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              Verify on GitHub
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setClaimVerId(v.verification_id);
+                                setWorkbenchTab("verify");
+                              }}
+                              className="ui-transition text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              Use proof
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
                   )}
-                </div>
-              ))}
-            </div>
+                </tbody>
+              </table>
+            )}
           </div>
         </section>
       </main>
+
+      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] mt-12">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-5 text-[13px] text-[var(--text-muted)] sm:px-6">
+          <span>PRMergePool on GenLayer StudioNet (Chain ID 61999)</span>
+          <div className="flex items-center gap-5">
+            <a
+              href="https://github.com/wallechj/prmergepool-genlayer"
+              target="_blank"
+              rel="noreferrer"
+              className="ui-transition hover:text-[var(--text-primary)]"
+            >
+              Source repository
+            </a>
+            <a
+              href={`${EXPLORER}/address/${POOL_ADDRESS}`}
+              target="_blank"
+              rel="noreferrer"
+              className="ui-transition hover:text-[var(--text-primary)]"
+            >
+              Pool explorer
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

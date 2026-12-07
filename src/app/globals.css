@@ -1,10 +1,59 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef1f5;
+  --border-hairline: #d8dee7;
+  --border-strong: #b8c2d1;
+  --text-primary: #0d1520;
+  --text-muted: #4b586a;
+  --accent: #057a55;
+  --accent-hover: #046345;
+  --accent-soft: #e6f4ef;
+  --status-open-bg: #e8f1fb;
+  --status-open-fg: #14539a;
+  --status-warn-bg: #fef3c7;
+  --status-warn-fg: #92400e;
+  --status-err-bg: #fee2e2;
+  --status-err-fg: #991b1b;
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@theme inline {
+  --font-sans: var(--font-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
 body {
-  background: #020617;
-  color: #f8fafc;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-transition {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-out-expo);
+}
+
+.bar-transition {
+  transition-property: width, opacity;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease-out-expo);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
